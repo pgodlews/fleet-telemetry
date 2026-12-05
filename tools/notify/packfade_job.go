@@ -1,7 +1,8 @@
 package main
 
 // EXPERIMENTAL capacity-fade estimate (Packfade method, see the packfade
-// package): reads packfade_segments, fits, and writes packfade_estimate,
+// package): reads packfade_charge_segments (charge sessions, deploy/sql/059),
+// fits, and writes packfade_estimate,
 // packfade_points and packfade_curve (deploy/sql/057). It runs once a day
 // inside the daemon and on demand with --packfade-once. It sends nothing to
 // Telegram and is not part of the predictive health score.
@@ -24,7 +25,7 @@ const (
 	packfadeCheckInterval = time.Hour
 	packfadeMaxAge        = 23 * time.Hour // recompute when the newest estimate is older than this
 	packfadeTimeout       = 5 * time.Minute
-	packfadeMethod        = "packfade-v1: ln C = b0 - bt*t + temp; Huber-WLS (k=1.345, MAD); date-clustered bootstrap"
+	packfadeMethod        = "packfade-v2: charge-session DCChargingEnergyIn / dSOC; ln C = b0 - bt*t + temp; Huber-WLS (k=1.345, MAD); date-clustered bootstrap"
 )
 
 // packfadeWatcher recomputes the estimate when the stored one is older than
@@ -67,14 +68,14 @@ func packfadeDue(ctx context.Context, pool *pgxpool.Pool, vin string) (bool, err
 	return last == nil || time.Since(*last) > packfadeMaxAge, nil
 }
 
-// fetchPackfadeSegments reads the observations for one vehicle.
+// fetchPackfadeSegments reads onboard-integrated charge-session observations
+// (DCChargingEnergyIn / dSOC, migration 059) for one vehicle.
 func fetchPackfadeSegments(ctx context.Context, pool *pgxpool.Pool, vin string) ([]packfade.Observation, error) {
 	rows, err := pool.Query(ctx, `
-		SELECT seg_start, seg_end, soc_drop::float8, apparent_capacity_kwh::float8, coverage::float8,
+		SELECT seg_start, seg_end, soc_gain::float8, apparent_capacity_kwh::float8,
 		       outside_temp_c::float8, mean_soc::float8, mean_power_kw::float8,
-		       hours_since_full_charge::float8, soc_rise_pp::float8, charge_counter_kwh::float8,
-		       bms_energy_drop_kwh::float8
-		FROM packfade_segments WHERE vin = $1 ORDER BY seg_start`, vin)
+		       hours_since_full_charge::float8, bms_energy_gain_kwh::float8, hvac_used
+		FROM packfade_charge_segments WHERE vin = $1 ORDER BY seg_start`, vin)
 	if err != nil {
 		return nil, err
 	}
@@ -82,20 +83,20 @@ func fetchPackfadeSegments(ctx context.Context, pool *pgxpool.Pool, vin string) 
 	var out []packfade.Observation
 	for rows.Next() {
 		var o packfade.Observation
-		var drop, capKWh, cov, temp, msoc, mpow, hfull, rise, chg, bms *float64
-		if err := rows.Scan(&o.Start, &o.End, &drop, &capKWh, &cov, &temp, &msoc, &mpow, &hfull, &rise, &chg, &bms); err != nil {
+		var gain, capKWh, temp, msoc, mpow, hfull, bms *float64
+		var hvac *bool
+		if err := rows.Scan(&o.Start, &o.End, &gain, &capKWh, &temp, &msoc, &mpow, &hfull, &bms, &hvac); err != nil {
 			return nil, err
 		}
-		o.SOCDrop = orNaN(drop)
+		o.SOCDrop = orNaN(gain)
 		o.ApparentCapacityKWh = orNaN(capKWh)
-		o.Coverage = orZero(cov)
+		o.Coverage = 1.0
 		o.HasTemp = temp != nil
 		o.TempC = orNaN(temp)
 		o.MeanSOC = orNaN(msoc)
 		o.MeanPowerKW = orNaN(mpow)
 		o.HoursSinceFull = orNaN(hfull)
-		o.SOCRisePP = orZero(rise)
-		o.ChargeCounterKWh = orZero(chg)
+		o.HVACUsed = hvac != nil && *hvac
 		o.BMSCapacityKWh = math.NaN()
 		if bms != nil && o.SOCDrop > 0 {
 			o.BMSCapacityKWh = *bms / (o.SOCDrop / 100)
@@ -105,23 +106,23 @@ func fetchPackfadeSegments(ctx context.Context, pool *pgxpool.Pool, vin string) 
 	return out, rows.Err()
 }
 
-// runPackfade computes both variants and, unless dryRun, stores them. The
-// returned summary is one line per variant.
+// runPackfade computes both variants ('all' charge sessions and 'no_hvac'
+// sessions without cabin HVAC load) and, unless dryRun, stores them.
 func runPackfade(ctx context.Context, pool *pgxpool.Pool, vin string, dryRun bool) (string, error) {
 	obs, err := fetchPackfadeSegments(ctx, pool, vin)
 	if err != nil {
-		return "", fmt.Errorf("read packfade_segments: %w", err)
+		return "", fmt.Errorf("read packfade_charge_segments: %w", err)
 	}
-	opt := packfade.DefaultOptions()
+	opt := packfade.ChargeSessionOptions()
 	all := packfade.Estimate(obs, opt)
-	calOpt := opt
-	calOpt.OnlyCalibrated = true
-	cal := packfade.Estimate(obs, calOpt)
-	summary := packfadeSummary("all", all) + "\n" + packfadeSummary("calibrated_start", cal)
+	cleanOpt := opt
+	cleanOpt.ExcludeHVAC = true
+	clean := packfade.Estimate(obs, cleanOpt)
+	summary := packfadeSummary("all", all) + "\n" + packfadeSummary("no_hvac", clean)
 	if dryRun {
 		return summary, nil
 	}
-	if err := storePackfade(ctx, pool, vin, time.Now().UTC(), opt, all, cal); err != nil {
+	if err := storePackfade(ctx, pool, vin, time.Now().UTC(), opt, all, clean); err != nil {
 		return "", fmt.Errorf("store: %w", err)
 	}
 	return summary, nil
@@ -136,7 +137,7 @@ func packfadeSummary(variant string, r packfade.Result) string {
 		r.NowKWh, r.NUsed, r.NRejectd, r.NDays, r.Message)
 }
 
-func storePackfade(ctx context.Context, pool *pgxpool.Pool, vin string, at time.Time, opt packfade.Options, all, cal packfade.Result) error {
+func storePackfade(ctx context.Context, pool *pgxpool.Pool, vin string, at time.Time, opt packfade.Options, all, noHVAC packfade.Result) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -152,7 +153,7 @@ func storePackfade(ctx context.Context, pool *pgxpool.Pool, vin string, at time.
 	for _, v := range []struct {
 		name string
 		r    packfade.Result
-	}{{"all", all}, {"calibrated_start", cal}} {
+	}{{"all", all}, {"no_hvac", noHVAC}} {
 		r := v.r
 		_, err := tx.Exec(ctx, `
 			INSERT INTO packfade_estimate (vin, computed_at, variant, status, message, n_segments, n_used, n_rejected,

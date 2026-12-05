@@ -87,10 +87,14 @@ type Options struct {
 	HuberK          float64
 	Bootstrap       int
 	Seed            uint32
+	// MaxDriftCIWidth rejects unstable fits whose 95 % drift interval is
+	// wider than this many %/year (e.g. collinear short per-route histories).
+	// 0 disables the guard.
+	MaxDriftCIWidth float64
 }
 
-// DefaultOptions: rules fixed before the drift was fitted (see
-// deploy/README.md for the real-data reasoning).
+// DefaultOptions: rules fixed from real-data physics (V/U-shaped HVAC load
+// around 17 C via heat_deg + cool_deg; single-DOF temp_dev per route).
 func DefaultOptions() Options {
 	return Options{
 		ClusterRadiusM:  300,
@@ -99,25 +103,45 @@ func DefaultOptions() Options {
 		MinTrips:        8,
 		MinMedianKm:     1.0,
 		MaxDistanceCV:   0.05,
-		MinFitTrips:     8,
-		MinFitDays:      5,
-		MinSpanDays:     60,
-		Covariates:      []string{"temp", "duration", "fan"},
-		RouteCovariates: []string{"temp"},
+		MinFitTrips:     10,
+		MinFitDays:      8,
+		MinSpanDays:     120,
+		Covariates:      []string{"heat_deg", "cool_deg", "duration", "fan"},
+		RouteCovariates: []string{"temp_dev"},
 		HuberK:          1.345,
 		Bootstrap:       500,
 		Seed:            7,
+		MaxDriftCIWidth: 200,
 	}
 }
 
 // Covariate names accepted in Options.Covariates.
-var covariateNames = []string{"temp", "cabin_delta", "fan", "hvac_on", "defrost", "tyre", "cold_soak", "speed", "duration"}
+var covariateNames = []string{"temp", "heat_deg", "cool_deg", "temp_dev", "cabin_delta", "fan", "hvac_on", "defrost", "tyre", "cold_soak", "speed", "duration"}
+
+// tempComfortC is the approximate minimum-HVAC ambient temperature (C) where
+// neither cabin heating nor A/C cooling dominates short-trip energy.
+const tempComfortC = 17.0
 
 // CovariateValue returns the covariate value of a trip, or NaN if missing.
 func CovariateValue(t Trip, name string) float64 {
 	switch name {
 	case "temp":
 		return t.OutsideC
+	case "heat_deg":
+		if math.IsNaN(t.OutsideC) {
+			return math.NaN()
+		}
+		return math.Max(0, tempComfortC-t.OutsideC)
+	case "cool_deg":
+		if math.IsNaN(t.OutsideC) {
+			return math.NaN()
+		}
+		return math.Max(0, t.OutsideC-tempComfortC)
+	case "temp_dev":
+		if math.IsNaN(t.OutsideC) {
+			return math.NaN()
+		}
+		return math.Abs(t.OutsideC - tempComfortC)
 	case "cabin_delta":
 		return t.CabinMinusOutC
 	case "fan":
@@ -800,6 +824,20 @@ func fit(trips []Trip, rows []int, routeIdx []int, opt Options) (Estimate, *pool
 	}
 	if g, ok := e.CovEffects["temp"]; ok {
 		e.TempPctPer10C = 100 * (math.Exp(10*g) - 1)
+	} else if g, ok := e.CovEffects["heat_deg"]; ok {
+		// Heating sensitivity: % more Wh/km per 10 C drop below tempComfortC
+		e.TempPctPer10C = 100 * (math.Exp(10*g) - 1)
+	} else if g, ok := e.CovEffects["temp_dev"]; ok {
+		e.TempPctPer10C = 100 * (math.Exp(10*g) - 1)
+	}
+	// Reject wildly unstable fits (e.g. collinear short per-route histories
+	// producing +-1000%/yr intervals) instead of storing nonsense numbers.
+	if opt.MaxDriftCIWidth > 0 && (math.IsNaN(e.DriftLo) || math.IsNaN(e.DriftHi) ||
+		math.IsInf(e.DriftHi, 0) || (e.DriftHi-e.DriftLo) > opt.MaxDriftCIWidth) {
+		e.Status = StatusInsufficient
+		e.Message = fmt.Sprintf("Unstable fit (95 %% interval %.1f to %.1f %%/year exceeds %.0f %%/year limit — short span or collinear covariates).",
+			e.DriftLo, e.DriftHi, opt.MaxDriftCIWidth)
+		return e, nil
 	}
 	e.Status = StatusOK
 	e.Message = Describe(e)
@@ -817,14 +855,19 @@ func Describe(e Estimate) string {
 		return "Fitted without an interval (bootstrap failed); not distinguishable from no drift."
 	}
 	iv := fmt.Sprintf("%.1f to %.1f %%/year", e.DriftLo, e.DriftHi)
+	var msg string
 	switch {
 	case e.DriftLo <= 0 && e.DriftHi >= 0:
-		return "Not distinguishable from no drift: the 95 % interval (" + iv + ") includes zero."
+		msg = "Not distinguishable from no drift: the 95 % interval (" + iv + ") includes zero."
 	case e.DriftLo > 0:
-		return "Energy per km is rising on this route (" + iv + "). Usual causes: tyre pressure, temperature, load."
+		msg = "Energy per km is rising (" + iv + "). Usual causes: tyre pressure, alignment, weather/tyres, load."
 	default:
-		return "Energy per km is falling on this route (" + iv + ")."
+		msg = "Energy per km is falling (" + iv + ")."
 	}
+	if e.SpanDays > 0 && e.SpanDays < 330 {
+		msg += " Span is under one full year; seasonal effects (wet roads, winter tyres, cold soak) may confound the drift."
+	}
+	return msg
 }
 
 // CovariateNames lists the accepted covariates, for flags and docs.

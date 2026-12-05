@@ -84,7 +84,7 @@
                 "uid": "tesla_timescaledb"
               },
               "format": "table",
-              "rawSql": "SELECT model AS \"Model\", model_year AS \"Year\", motor_config AS \"Motor\", has_heat_pump AS \"Heat Pump\", has_air_suspension AS \"Air Suspension\" FROM detect_vehicle_from_vin('$vin')",
+              "rawSql": "SELECT model AS \"Model\", model_year AS \"Year\", motor_config AS \"Motor\", has_heat_pump AS \"Heat Pump\", has_air_suspension AS \"Air Suspension\" FROM vehicle_metadata WHERE vin = '$vin'",
               "refId": "A"
             }
           ],
@@ -1524,7 +1524,7 @@
         "type": "postgres",
         "uid": "tesla_timescaledb"
       },
-      "description": "HV isolation resistance in kΩ as sent by the car (Tesla documents no unit; values around 5,000 = 5 MΩ). Below 100 kΩ is flagged LOW, below 250 kΩ WARNING (thresholds unvalidated).",
+      "description": "Daily minimum HV isolation resistance in kΩ. Thresholds per FMVSS 305 / ISO 6469-3: >= 500 Ω/V (~200 kΩ at 400 V, ~400 kΩ at 800 V).",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1540,11 +1540,11 @@
               },
               {
                 "color": "yellow",
-                "value": 100.0
+                "value": 200
               },
               {
                 "color": "green",
-                "value": 250.0
+                "value": 400
               }
             ]
           },

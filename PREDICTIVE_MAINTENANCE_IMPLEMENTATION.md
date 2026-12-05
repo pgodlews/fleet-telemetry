@@ -13,6 +13,43 @@ All files live under `deploy/sql/005_*.sql` → `017_*.sql` (the original predic
 > service intervals, alert acknowledgement, status dictionary, dedicated
 > isolation-resistance indicator.  See **Section 11** below.
 
+> **December 2026 audit (`053`–`059`)** — read alongside the November notes below:
+>
+> - **Owner decisions & LFP (`053`–`056`):** `UI_a111` (dashcam USB) is `INFO`;
+>   per-vehicle ignored alert codes live in `pm_alert_ignore` (`ignore_alert_code()`);
+>   battery chemistry is derived from Model 3/Y VIN position 7 (`F = LFP`, `E = NCA/NMC`);
+>   LFP brick spread is gated `< 90 %` SOC and excluded from score penalties; the Brakes
+>   recommendation row is `INFO`-only (record of original/replaced/inspected pads, no wear %).
+> - **Audit fixes & descoping (`059`):**
+>   - `alert_base_code()` strips descriptive suffixes from Fleet Telemetry alert names so
+>     `UI_a006*`, `BMS_f064*`, TSB descriptions, and `suspension_alerts` match real alerts;
+>     adds `RCM2_*`, `APP_*`, `VC*`, `EPB*`, `ESP_*`, `TAS_*`.
+>   - `vehicle_state_1h` rewritten as a single-pass window carry-forward (plus `sentry_in_hour`
+>     and `hvac_in_hour`); `low_voltage_wakeups_1d` now counts all clean parked hours
+>     (including silent sleep), excludes Sentry/HVAC, requires `>= 4.0` cycling hrs/day, and
+>     is capped at `WARNING` (`60`) in `pm_status_dictionary`; `battery_rest_capacity` uses
+>     `vehicle_state_1h`.
+>   - `LateralAcceleration` straight-highway filter fixed from `0.05` (g) to `0.50` (m/s²);
+>     lateral-accel looseness proxy **descoped** from scoring (Suspension is alert-only).
+>   - **Heat-pump parked COP proxy descoped** (only 31 true parked hours in 7 months;
+>     `heat_pump_cop_1d` removed from `predictive_matview_list()` along with obsolete
+>     `pcs_health_1d/1w`).
+>   - **Drivetrain (`011`)** excludes charging hours, normalizes temps as rise above
+>     ambient (`Temp - OutsideTemp`) with non-overlapping 90-day baselines, raises the stator
+>     ceiling to `145 °C` (normal Supercharger stator heating reaches `120 °C`), and **descopes**
+>     driver-chosen peak accel/regen torque drops.
+>   - **Regen & Brake (`013`)** stops reading Semi-only `LifetimeEnergyUsedDrive` (falls back
+>     to `LifetimeEnergyUsed` with `NULL`-safe deltas), keeps absent `LifetimeEnergyGainedRegen`
+>     as `NULL`, and is **descoped** from health scoring.
+>   - **HV Isolation (`050` → `059`)** scales thresholds to daily `PackVoltage` per
+>     FMVSS 305 / ISO 6469-3 (`500 Ω/V` critical, `1000 Ω/V` warning).
+>   - **Experimental Packfade v2 (`057` / `059`)** switches from aliased 30 s drive `V×I` to
+>     onboard-integrated `DCChargingEnergyIn / ΔSOC` (`packfade_charge_segments`, `all` and
+>     `no_hvac` variants).
+>   - **Experimental Route Efficiency v2 (`058` / `059`)** replaces linear `outside_temp_c`
+>     with piecewise U-curve degree terms (`heat_deg`, `cool_deg`, per-route `temp_dev`) and
+>     rejects unstable collinear fits (`CI width > 200 %/yr`).
+>
 > **November 2026 changes (`034`–`042`)** — read these before the sections below:
 >
 > - **Anomaly layer removed (`039`).** `telemetry_anomaly_1h/_1d`,

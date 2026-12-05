@@ -113,7 +113,7 @@
                 "uid": "tesla_timescaledb"
               },
               "format": "table",
-              "rawSql": "SELECT model AS \"Model\", model_year AS \"Year\", motor_config AS \"Motor\", has_heat_pump AS \"Heat Pump\", has_air_suspension AS \"Air Suspension\" FROM detect_vehicle_from_vin('$vin')",
+              "rawSql": "SELECT model AS \"Model\", model_year AS \"Year\", motor_config AS \"Motor\", has_heat_pump AS \"Heat Pump\", has_air_suspension AS \"Air Suspension\" FROM vehicle_metadata WHERE vin = '$vin'",
               "refId": "A"
             }
           ],
@@ -359,7 +359,7 @@
     {
       "id": null,
       "type": "stat",
-      "title": "Lateral Accel Std-dev",
+      "title": "Lateral Accel Std-dev (m/s², info only)",
       "datasource": {
         "type": "postgres",
         "uid": "tesla_timescaledb"
@@ -526,7 +526,7 @@
             "type": "postgres",
             "uid": "tesla_timescaledb"
           },
-          "rawSql": "SELECT ts AS time, lat_accel_stddev AS \"Daily std-dev (g)\", lat_std_30d_avg AS \"30-day avg\", lat_std_90d_avg AS \"90-day avg\" FROM suspension_diagnostics WHERE vin = '$vin' AND $__timeFilter(ts) ORDER BY ts",
+          "rawSql": "SELECT ts AS time, lat_accel_stddev AS \"Daily std-dev (m/s²)\", lat_std_30d_avg AS \"30-day avg\", lat_std_90d_avg AS \"90-day avg\" FROM suspension_diagnostics WHERE vin = '$vin' AND $__timeFilter(ts) ORDER BY ts",
           "format": "time_series"
         }
       ]
@@ -571,7 +571,7 @@
             "type": "postgres",
             "uid": "tesla_timescaledb"
           },
-          "rawSql": "SELECT bucket AS time, lat_accel_avg AS \"Lateral accel (g)\" FROM suspension_samples_1m WHERE vin = '$vin' AND speed_avg > 50 AND $__timeFilter(bucket) ORDER BY bucket",
+          "rawSql": "SELECT bucket AS time, lat_accel_avg AS \"Lateral accel (m/s²)\" FROM suspension_samples_1m WHERE vin = '$vin' AND speed_avg > 50 AND $__timeFilter(bucket) ORDER BY bucket",
           "format": "table"
         }
       ]
@@ -730,7 +730,7 @@
             "type": "postgres",
             "uid": "tesla_timescaledb"
           },
-          "rawSql": "SELECT started AS \"Trip start\", distance_km AS \"Distance (km)\", max_speed_mph AS \"Max speed (mph)\", straight_highway_minutes AS \"Straight min\", ROUND(lat_accel_drift::numeric, 4) AS \"Mean drift (g)\", ROUND(lat_accel_stddev::numeric, 4) AS \"Std-dev (g)\" FROM suspension_trip_offsets WHERE vin = '$vin' ORDER BY started DESC LIMIT 50",
+          "rawSql": "SELECT started AS \"Trip start\", distance_km AS \"Distance (km)\", max_speed_mph AS \"Max speed (mph)\", straight_highway_minutes AS \"Straight min\", ROUND(lat_accel_drift::numeric, 4) AS \"Mean drift (m/s²)\", ROUND(lat_accel_stddev::numeric, 4) AS \"Std-dev (m/s²)\" FROM suspension_trip_offsets WHERE vin = '$vin' ORDER BY started DESC LIMIT 50",
           "format": "table"
         }
       ]

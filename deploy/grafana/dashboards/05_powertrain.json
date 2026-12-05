@@ -91,7 +91,7 @@
                 "uid": "tesla_timescaledb"
               },
               "format": "table",
-              "rawSql": "SELECT model AS \"Model\", model_year AS \"Year\", motor_config AS \"Motor\", has_heat_pump AS \"Heat Pump\", has_air_suspension AS \"Air Suspension\" FROM detect_vehicle_from_vin('$vin')",
+              "rawSql": "SELECT model AS \"Model\", model_year AS \"Year\", motor_config AS \"Motor\", has_heat_pump AS \"Heat Pump\", has_air_suspension AS \"Air Suspension\" FROM vehicle_metadata WHERE vin = '$vin'",
               "refId": "A"
             }
           ],
@@ -656,7 +656,7 @@
       },
       "id": 10,
       "type": "timeseries",
-      "title": "Longitudinal G (acceleration/braking)",
+      "title": "Longitudinal Acceleration (m/s²)",
       "options": {
         "legend": {
           "calcs": [
@@ -735,7 +735,7 @@
       },
       "id": 11,
       "type": "timeseries",
-      "title": "Lateral G (cornering)",
+      "title": "Lateral Acceleration (m/s²)",
       "options": {
         "legend": {
           "calcs": [

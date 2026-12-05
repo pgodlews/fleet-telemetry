@@ -41,34 +41,40 @@ import (
 	"time"
 )
 
-// Observation is one discharge segment (one drive) from packfade_segments.
+// Observation is one discharge or charge segment.
+// For charge sessions (packfade-v2, 059) SOCDrop holds the SOC gain in pp and
+// ApparentCapacityKWh is DCChargingEnergyIn / (SOCGain/100).
 type Observation struct {
 	Start, End          time.Time
-	SOCDrop             float64 // percentage points
-	ApparentCapacityKWh float64 // energy out / (SOCDrop/100)
-	Coverage            float64 // fraction of the segment covered by power samples
+	SOCDrop             float64 // percentage points (drop on drives, gain on charge sessions)
+	ApparentCapacityKWh float64 // energy / (SOCDrop/100)
+	Coverage            float64 // fraction of the segment covered by power samples (drives only)
 	TempC               float64
 	HasTemp             bool
 	MeanSOC             float64
 	MeanPowerKW         float64
 	HoursSinceFull      float64 // hours since SOC was last >= 99 %; NaN if unknown
-	SOCRisePP           float64 // largest SOC rise above the running minimum
-	ChargeCounterKWh    float64 // AC/DC charging counters' increase inside the segment
-	BMSCapacityKWh      float64 // BMS EnergyRemaining drop / SOCDrop, comparison only; NaN if unknown
+	SOCRisePP           float64 // largest SOC rise above the running minimum (drives only)
+	ChargeCounterKWh    float64 // AC/DC charging counters' increase inside the segment (drives only)
+	BMSCapacityKWh      float64 // BMS EnergyRemaining delta / SOCDrop, comparison only; NaN if unknown
+	HVACUsed            bool    // true if HVAC was active during the charge session
 }
 
-// Options controls eligibility and the fit. DefaultOptions documents the
-// values used in production.
+// Options controls eligibility and the fit. DefaultOptions documents the legacy
+// drive V*I settings; ChargeSessionOptions documents the v2 production settings.
 type Options struct {
 	SOCStepPP       float64  // Soc quantization step, percentage points
 	SOCReadingSD    float64  // BMS SOC estimation error per reading, pp
 	EnvSD           float64  // environmental noise floor on ln C (Packfade: 0.05)
 	MinSOCDrop      float64  // pp
-	MinCoverage     float64  // fraction
-	MaxSOCRise      float64  // pp; above this the segment contains charging
-	MaxChargeKWh    float64  // charging-counter increase that marks charging
+	MinCoverage     float64  // fraction (0 disables check, e.g. for onboard-integrated charge sessions)
+	MaxSOCRise      float64  // pp; > 0 rejects segments containing charging
+	MaxChargeKWh    float64  // > 0 rejects segments with charging-counter increase
+	MinCapacityKWh  float64  // > 0 rejects implausibly low apparent capacity
+	MaxCapacityKWh  float64  // > 0 rejects implausibly high apparent capacity (default 1000)
 	CalibratedHours float64  // a segment is "calibrated" if it starts within this many hours of a full charge
 	OnlyCalibrated  bool     // fit only calibrated-start segments
+	ExcludeHVAC     bool     // reject sessions where HVAC was active
 	Covariates      []string // any of "temp", "soc", "power"
 	HuberK          float64
 	Bootstrap       int
@@ -78,9 +84,7 @@ type Options struct {
 	MinSpanDays     float64 // ... or a shorter span than this
 }
 
-// DefaultOptions are the settings documented in deploy/README.md. They were
-// fixed from the measured noise of the observations before any fade was
-// fitted, not tuned on the result.
+// DefaultOptions are the legacy per-drive V*I settings.
 func DefaultOptions() Options {
 	return Options{
 		SOCStepPP:       0.0392,
@@ -90,6 +94,33 @@ func DefaultOptions() Options {
 		MinCoverage:     0.9,
 		MaxSOCRise:      1.0,
 		MaxChargeKWh:    0.5,
+		MaxCapacityKWh:  1000,
+		CalibratedHours: 24,
+		Covariates:      []string{"temp"},
+		HuberK:          1.345,
+		Bootstrap:       500,
+		Seed:            7,
+		MinUsed:         15,
+		MinDays:         8,
+		MinSpanDays:     90,
+	}
+}
+
+// ChargeSessionOptions are the production v2 settings for onboard-integrated
+// charge sessions (DCChargingEnergyIn / dSOC, migration 059), which have ~1 %
+// scatter on production data instead of the ~15-35 % aliasing scatter of 30 s
+// drive V*I integration.
+func ChargeSessionOptions() Options {
+	return Options{
+		SOCStepPP:       0.0392,
+		SOCReadingSD:    0.35,
+		EnvSD:           0.015,
+		MinSOCDrop:      15,
+		MinCoverage:     0,
+		MaxSOCRise:      0,
+		MaxChargeKWh:    0,
+		MinCapacityKWh:  20,
+		MaxCapacityKWh:  250,
 		CalibratedHours: 24,
 		Covariates:      []string{"temp"},
 		HuberK:          1.345,
@@ -109,25 +140,35 @@ const (
 	RejectCharging     = "charging_in_segment"
 	RejectNoTemp       = "no_temperature"
 	RejectNotCalibrate = "not_calibrated_start"
+	RejectHVAC         = "hvac_active_during_charge"
 	RejectImplausible  = "implausible_capacity"
 )
 
 // Eligibility returns "" when the observation can be used, otherwise the
 // reason it is rejected.
 func Eligibility(o Observation, opt Options) string {
+	maxCap := opt.MaxCapacityKWh
+	if maxCap <= 0 {
+		maxCap = 1000
+	}
 	switch {
 	case !(o.SOCDrop > 0):
 		return RejectNoDrop
-	case o.ChargeCounterKWh > opt.MaxChargeKWh || o.SOCRisePP > opt.MaxSOCRise:
+	case (opt.MaxChargeKWh > 0 && o.ChargeCounterKWh > opt.MaxChargeKWh) ||
+		(opt.MaxSOCRise > 0 && o.SOCRisePP > opt.MaxSOCRise):
 		return RejectCharging
-	case !(o.Coverage >= opt.MinCoverage):
+	case opt.MinCoverage > 0 && !(o.Coverage >= opt.MinCoverage):
 		return RejectCoverage
 	case o.SOCDrop < opt.MinSOCDrop:
 		return RejectSmallDrop
-	case !(o.ApparentCapacityKWh > 0) || o.ApparentCapacityKWh > 1000 || math.IsInf(o.ApparentCapacityKWh, 0):
+	case !(o.ApparentCapacityKWh > 0) || o.ApparentCapacityKWh > maxCap ||
+		(opt.MinCapacityKWh > 0 && o.ApparentCapacityKWh < opt.MinCapacityKWh) ||
+		math.IsInf(o.ApparentCapacityKWh, 0):
 		return RejectImplausible
 	case needsTemp(opt) && !o.HasTemp:
 		return RejectNoTemp
+	case opt.ExcludeHVAC && o.HVACUsed:
+		return RejectHVAC
 	case opt.OnlyCalibrated && !(o.HoursSinceFull <= opt.CalibratedHours):
 		return RejectNotCalibrate
 	}
@@ -332,16 +373,21 @@ func Describe(r Result) string {
 	if math.IsNaN(r.FadeLoPct) {
 		return "Estimate without an interval (bootstrap failed); treat as not yet distinguishable from no fade."
 	}
+	var msg string
 	switch {
 	case r.FadeLoPct <= 0 && r.FadeHiPct >= 0:
-		return "Not yet distinguishable from no fade: the 95 % interval of the fade rate (" +
+		msg = "Not yet distinguishable from no fade: the 95 % interval of the fade rate (" +
 			ftoa(r.FadeLoPct) + " to " + ftoa(r.FadeHiPct) + " %/year) includes zero."
 	case r.FadeLoPct > 0:
-		return "Apparent capacity is falling: 95 % interval " + ftoa(r.FadeLoPct) + " to " + ftoa(r.FadeHiPct) + " %/year."
+		msg = "Apparent capacity is falling: 95 % interval " + ftoa(r.FadeLoPct) + " to " + ftoa(r.FadeHiPct) + " %/year."
 	default:
-		return "Apparent capacity is rising (an artefact of the method, not a gain): 95 % interval " +
+		msg = "Apparent capacity is rising (an artefact of the method, not a gain): 95 % interval " +
 			ftoa(r.FadeLoPct) + " to " + ftoa(r.FadeHiPct) + " %/year."
 	}
+	if r.SpanDays > 0 && r.SpanDays < 330 {
+		msg += " Span is under one full year; seasonal temperature effects may still influence the slope."
+	}
+	return msg
 }
 
 func covariate(o Observation, c string) float64 {

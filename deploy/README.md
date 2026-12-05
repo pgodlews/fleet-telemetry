@@ -132,8 +132,9 @@ it. (`014_predictive_health.sql` reads views created by `015`–`017`, so a plai
 | `054_vin_battery_chemistry.sql` | Battery chemistry from VIN position 7 (Model 3/Y: F = LFP, E = NCA/NMC); existing rows re-derived |
 | `055_alert_ignore_and_brake_baseline.sql` | Per-vehicle ignored alert codes; original-pads baseline; brake inspection item; Brakes row capped at WARNING |
 | `056_brake_info_only.sql` | Brakes row INFO only (no risk score, no wear percentage); brake service items record-only; neutral regen assessment |
-| `057_packfade_capacity.sql` | EXPERIMENTAL: `packfade_segments` (per-drive apparent capacity from V×I) and the result tables of the Packfade-method fade estimate |
+| `057_packfade_capacity.sql` | EXPERIMENTAL: `packfade_segments` (legacy drive V×I) and the result tables of the Packfade-method fade estimate |
 | `058_route_efficiency.sql` | EXPERIMENTAL: `pack_energy_between`, `route_trip_observations` and the result tables of the frequent-route efficiency monitor |
+| `059_pm_audit_fixes.sql` | Audit fixes & descoping: `alert_base_code()` suffixed alerts + real ECUs; single-pass window `vehicle_state_1h`; 12V all-parked normalization & Sentry/HVAC exclusion; `LateralAcceleration` m/s² fix & looseness descope; heat-pump & regen-brake scoring descope; ambient-normalized drivetrain temps; `LifetimeEnergyUsed` fallback; FMVSS 305 HV isolation (500 Ω/V); `packfade_charge_segments` (`DCChargingEnergyIn / ΔSOC`) |
 
 The authoritative order is `sql/migrations.txt`, not the file numbers.
 
@@ -259,43 +260,25 @@ licence) by the same author; the Go fitting routine in `tools/notify/packfade/fi
 is a port of Packfade's browser engine and carries its licence notice. It is
 experimental and is not part of the predictive health score.
 
-**Observable.** For one drive, apparent capacity = energy that left the pack ÷
-(SOC used / 100). The energy is the trapezoidal integral of −PackVoltage ×
-PackCurrent (current is positive into the pack, so regen is subtracted) between
-the first and last Soc sample of the drive; an interval longer than 90 s is not
-integrated and the covered share is reported (`coverage`). `packfade_segments`
-also gives mean outside temperature, mean SOC, mean power, distance, hours since
-SOC was last ≥ 99 %, the BMS `EnergyRemaining` drop (comparison only), the
-largest SOC rise and the charging-counter increase.
+**Observable (`packfade-v2`, `059`).** For each completed charge session
+(`packfade_charge_segments`), apparent capacity = `DCChargingEnergyIn` increment ÷
+(`SOC gain / 100`). Using the sum of positive `DCChargingEnergyIn` counter steps
+handles paused/resumed sessions on a single plug-in without reset bias.
 
-**Why per drive.** Measured on production data (Nov 2026, 619 drives): contiguous
-discharge between charge sessions (71 segments) is only 10–58 % covered by power
-samples, because the car sends nothing while asleep, and its ≥ 20 % segments
-scatter about four times more than single drives (IQR 16 % vs 3.5 %).
+**Why charge sessions replaced 30 s drive V×I.** On 7 months of production data,
+30 s instantaneous `PackVoltage × PackCurrent` over dynamic drives suffered severe
+Nyquist aliasing (~15–35 % scatter, 94 % rejection rate, `[-59, +72] %/yr` CI).
+Onboard-integrated `DCChargingEnergyIn / ΔSOC` has **~1 % scatter** (`51.0 ± 0.5 kWh`),
+matches `battery_full_charge_weekly` with zero bias, and also works on NMC/NCA packs
+that rarely charge to 100 %.
 
-**Rules** (fixed from the measured noise before any fade was fitted):
+**Rules (`ChargeSessionOptions`):** `ΔSOC ≥ 15 pp`, plausible capacity `20–250 kWh`,
+outside temperature present, ≥ 15 sessions on ≥ 8 days over ≥ 90 days. Two variants
+are stored: `all` and `no_hvac` (excluding sessions where cabin HVAC ran).
 
-| Rule | Value | Why |
-|---|---|---|
-| Charging inside | AC/DC counter rise > 0.5 kWh or SOC rise > 1 pp | 16 of 619 drives include charging (mostly Supercharger stops) |
-| Power coverage | ≥ 90 % | gaps would invent or lose energy |
-| SOC used | ≥ 5 pp | below it the robust per-drive scatter is 34–64 % |
-| Temperature | required | covariate |
-| Insufficient data | < 15 drives, < 8 days or < 90-day span | too little to fit a trend |
-
-**Weights.** Soc steps are about 0.0392 pp, so quantization (delta method:
-2·q²/12 ÷ drop²) is negligible; the BMS SOC estimate itself is the error, taken
-as 1.0 pp per reading (robust scatter of 2–10 pp drives). Var(ln C) = 0.05² +
-2·(q²/12 + 1.0²) ÷ drop², the 0.05 floor as in Packfade.
-
-**Fit.** ln C = b0 − bt·t + γ·temperature (t in years), WLS + Huber IRLS
-(k = 1.345, MAD scale of weight-standardised residuals), 500-sample date-clustered
-bootstrap (seed 7, Packfade's mulberry32) for the 95 % interval. Mean SOC and mean
-power were tried and left out: on the 35 usable drives they are correlated with
-time (r = 0.43 and −0.42), moved the fade estimate by tens of %/year, and changed
-the residual scale by under 10 %. Temperature stays (it is also correlated with
-time, r = −0.65, which is why it must be in the model). Two variants are stored: `all` and `calibrated_start` (drives
-starting within 24 h of SOC ≥ 99 %).
+**Fit.** `ln C = b0 − bt·t + γ·temperature` (`t` in years), WLS (`EnvSD = 0.015`,
+`SOCReadingSD = 0.35 pp`) + Huber IRLS (`k = 1.345`), 500-sample date-clustered
+bootstrap (`seed 7`). Spans under 330 days include a seasonal-confounding caveat.
 
 **Running.** The notify daemon recomputes when the newest estimate is more than
 23 h old (checked hourly). On demand, inside the container:
@@ -308,12 +291,6 @@ docker exec tesla-notify-daemon /app/tesla-notify --config /app/notify-config.js
 It sends no Telegram message. Output tables: `packfade_estimate` (one row per
 computation and variant), `packfade_points` and `packfade_curve` (latest
 computation). Dashboard 09 shows them in the "Experimental — Packfade method" row.
-
-**Limits.** It relies on the BMS SOC, and an LFP pack's SOC drifts between full
-charges; current and voltage are sampled every 30 s, so short peaks are missed;
-the V×I energy reads several % below the BMS energy figures, so compare slopes,
-not levels. With a few months of data the interval is wide, and the dashboard
-says "Not yet distinguishable from no fade" while it includes zero.
 
 ### Experimental: route efficiency (frequent routes)
 
@@ -335,27 +312,20 @@ load. Pack capacity is the Packfade estimate's job.
 | Detours | distance more than 10 % off the pair's median: left out |
 | Road taken | GPS tracks grouped within 300 m (symmetric max distance) of the group medoid; another road is another route |
 | Qualifies | ≥ 8 trips, median ≥ 1 km, distance CV ≤ 5 % |
-| Fit | ≥ 8 trips (pooled 16) on ≥ 5 days over ≥ 60 days, otherwise "insufficient data" |
+| Fit (`routeeff-v2`) | ≥ 10 trips (pooled 20) on ≥ 8 days over ≥ 120 days; rejects unstable fits whose 95 % drift CI exceeds 200 %/yr |
 
 Route ids are opaque hashes of the rounded endpoints; coordinates stay in the database.
 `route_display_name()` names a route from `notify_places` at query time when both endpoints fall
 inside saved places, otherwise "Route A", "Route B", ... by trip count.
 
 **Energy.** `route_trip_observations` uses the BMS count: Soc drop × (EnergyRemaining / Soc at
-the start), taken at or before the start and at or before the end + 60 s. On the 12 qualifying
-routes (Nov 2026) the V×I integral (`pack_energy_between`, 30 s samples) scattered about twice as
-much run to run (median CV 0.70) as the BMS figures (Soc-based 0.33, EnergyRemaining 0.35,
-trips table 0.41); Soc has 0.02 kWh steps against EnergyRemaining's 0.12 kWh.
+the start), taken at or before the start and at or before the end + 60 s.
 
-**Covariates offered** by the view: outside temperature, cabin minus outside temperature at the
-start, HVAC on at the start, mean fan level, defrost, tyre pressure at the start (mean of four),
-hours since the previous drive (cold soak), mean speed, duration. Wet or dry roads, wind and load
-are not in the telemetry. A covariate is kept in the pooled model when its bootstrap interval
-excludes zero, it lowers the residual scatter, and its sign is physically plausible; of two
-near-duplicates on a fixed route (speed and duration) the stronger one. On the production data
-that gave **temperature, duration and fan level**. Tyre pressure was rejected: its coefficient
-has the wrong sign (higher pressure, more energy) because pressure tracks the season (correlation
-0.71 with outside temperature, −0.75 with time). Per-route fits use time and temperature only.
+**Covariates (`routeeff-v2`).** Short-trip energy follows a sharp U-curve around ~17 °C
+(heating below 17 °C, A/C cooling above 17 °C; linear `temp` cancelled out on production data
+and pushed winter heating into time drift). The pooled model uses **`heat_deg` (`max(0, 17 − T)`),
+`cool_deg` (`max(0, T − 17)`), `duration`, and `fan`**; per-route fits use single-DOF
+`temp_dev` (`|T − 17|`). Spans under 330 days include a seasonal-confounding caveat.
 
 **Model.** Pooled `ln(Wh/km) = route + d·t + γ·x`, each route's trips weighted by the inverse of
 that route's own raw scatter (floor 0.05), Huber IRLS (k = 1.345), 500-sample day-clustered
@@ -368,14 +338,13 @@ docker exec tesla-notify-daemon /app/tesla-notify --config /app/notify-config.js
 docker exec tesla-notify-daemon /app/tesla-notify --config /app/notify-config.json --route-efficiency-once --dry-run  # print
 ```
 
-`--route-covariates temp,fan,...` (with `--dry-run`) tries another covariate list. Results:
+`--route-covariates heat_deg,cool_deg,fan,...` (with `--dry-run`) tries another covariate list. Results:
 `route_efficiency_estimate` (pooled, one row per run), `route_efficiency_routes`,
 `route_efficiency_points`, `route_efficiency_curve` (latest run). Dashboard 13 shows them in the
 "Experimental — route efficiency" row.
 
-**Limits.** The qualifying routes are mostly about 2 km, where cabin heating or cooling and
-stop-start traffic dominate (robust run-to-run scatter 9–76 % per route); with months of data the interval is
-wide, and the dashboard says "Not distinguishable from no drift" while it includes zero.
+**Limits.** Short urban routes (1–2.5 km) are heavily affected by cabin warm-up/cool-down and
+stop-start traffic; spans under a full year remain exposed to seasonal road/tyre effects.
 
 Second-tier diagnostic matviews are regular `MATERIALIZED VIEW`s (not CAGGs)
 due to a TimescaleDB hierarchical CAGG bug after DROP+RECREATE. Since `040` they
@@ -392,9 +361,8 @@ live).
 No host crontab is needed; remove any old `refresh_predictive_matviews()` cron
 line once the job exists.
 
-`vehicle_state_1h` (046) is rebuilt in full on every run (about 3 s for six
-months of one vehicle). Make it incremental, like `trips_mat`, once its refresh
-in `matview_refresh_log` exceeds about 30 s.
+`vehicle_state_1h` (`046`, rewritten in `059` as a single-pass window carry-forward
+replacing 7 correlated subqueries per hour) refreshes quickly in full each hour.
 
 To refresh by hand:
 

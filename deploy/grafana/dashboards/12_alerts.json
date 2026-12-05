@@ -114,7 +114,7 @@
                 "uid": "tesla_timescaledb"
               },
               "format": "table",
-              "rawSql": "SELECT model AS \"Model\", model_year AS \"Year\", motor_config AS \"Motor\", has_heat_pump AS \"Heat Pump\", has_air_suspension AS \"Air Suspension\" FROM detect_vehicle_from_vin('$vin')",
+              "rawSql": "SELECT model AS \"Model\", model_year AS \"Year\", motor_config AS \"Motor\", has_heat_pump AS \"Heat Pump\", has_air_suspension AS \"Air Suspension\" FROM vehicle_metadata WHERE vin = '$vin'",
               "refId": "A"
             }
           ],

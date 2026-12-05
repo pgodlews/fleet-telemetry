@@ -125,7 +125,9 @@ func TestIdentify(t *testing.T) {
 func TestRecoversPlantedDrift(t *testing.T) {
 	for _, drift := range []float64{0, 0.05, 0.15} {
 		trips, _ := synthetic(2, drift, 0, standard())
-		r := Run(trips, DefaultOptions())
+		opt := DefaultOptions()
+		opt.Covariates = []string{"temp", "duration", "fan"}
+		r := Run(trips, opt)
 		p := r.Pooled
 		if p.Status != StatusOK {
 			t.Fatalf("drift %.2f: %s", drift, p.Message)
@@ -146,6 +148,45 @@ func TestRecoversPlantedDrift(t *testing.T) {
 		if len(r.Curve) == 0 {
 			t.Errorf("no curve")
 		}
+	}
+}
+
+func TestUCurveNoSeasonalFalsePositive(t *testing.T) {
+	// Simulate 7 months (May -> Nov) with zero real drift and a realistic
+	// U-shaped HVAC load around 17 C (heating below 17 C, A/C above 17 C).
+	rng := rand.New(rand.NewSource(42))
+	t0 := time.Date(2026, 5, 1, 8, 0, 0, 0, time.UTC)
+	var trips []Trip
+	id := int64(0)
+	for _, sp := range []spec{{pA, pB, 2.2, 200, 0, 70}, {pB, pA, 2.2, 220, 0, 70}} {
+		for k := 0; k < sp.n; k++ {
+			id++
+			day := rng.Intn(210)
+			start := t0.Add(time.Duration(day)*24*time.Hour + time.Duration(rng.Intn(10))*time.Hour)
+			// Summer peak in July (~24 C), cold in November (~5 C)
+			temp := 15 + 10*math.Sin(2*math.Pi*(float64(day)+30)/365.25) + rng.NormFloat64()*2
+			heat := math.Max(0, 17-temp)
+			cool := math.Max(0, temp-17)
+			ln := math.Log(sp.base) + 0.03*heat + 0.045*cool + rng.NormFloat64()*0.08
+			trips = append(trips, Trip{
+				ID: id, Started: start, Ended: start.Add(8 * time.Minute), DistanceKm: sp.km,
+				Start: sp.from, End: sp.to, HasEndpoints: true, Track: line(sp.from, sp.to, 0),
+				WhPerKm: math.Exp(ln), OutsideC: temp, CabinMinusOutC: 2, MeanFan: 2, HasHvac: true,
+				TyreBar: 2.9, HoursSincePrev: 5, SpeedKmh: 25, DurationMin: 7,
+			})
+		}
+	}
+	r := Run(trips, DefaultOptions())
+	p := r.Pooled
+	if p.Status != StatusOK {
+		t.Fatalf("expected OK, got %s: %s", p.Status, p.Message)
+	}
+	if p.DriftLo > 0 || p.DriftHi < 0 {
+		t.Errorf("U-curve default model produced false drift on zero-drift half-year data: %.1f [%.1f, %.1f]",
+			p.DriftPctPerYear, p.DriftLo, p.DriftHi)
+	}
+	if p.CovEffects["heat_deg"] <= 0.015 || p.CovEffects["cool_deg"] <= 0.025 {
+		t.Errorf("expected positive heat_deg and cool_deg effects, got %+v", p.CovEffects)
 	}
 }
 

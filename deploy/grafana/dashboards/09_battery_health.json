@@ -124,7 +124,7 @@
                 "uid": "tesla_timescaledb"
               },
               "format": "table",
-              "rawSql": "SELECT model AS \"Model\", model_year AS \"Year\", motor_config AS \"Motor\", has_heat_pump AS \"Heat Pump\", has_air_suspension AS \"Air Suspension\" FROM detect_vehicle_from_vin('$vin')",
+              "rawSql": "SELECT model AS \"Model\", model_year AS \"Year\", motor_config AS \"Motor\", has_heat_pump AS \"Heat Pump\", has_air_suspension AS \"Air Suspension\" FROM vehicle_metadata WHERE vin = '$vin'",
               "refId": "A"
             }
           ],
@@ -1156,7 +1156,7 @@
     {
       "id": null,
       "type": "row",
-      "title": "🧪 Experimental — Packfade method (capacity fade from drives)",
+      "title": "🧪 Experimental — Packfade method (capacity fade from charge sessions)",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -1180,7 +1180,7 @@
       "description": "EXPERIMENTAL. Method adapted from Packfade (https://github.com/pgodlews/packfade, MIT licence) by the same author.",
       "options": {
         "mode": "markdown",
-        "content": "**Experimental.** For each drive: energy that left the pack (pack voltage × current, integrated) ÷ share of SOC used = apparent capacity. A robust log-linear trend through those drives (temperature-adjusted, Huber-weighted, day-clustered bootstrap) gives the index.\n\nRelies on the BMS SOC (LFP drift between full charges); 30 s current sampling; not a capacity test; not in the health score.\n\nMethod adapted from [Packfade](https://github.com/pgodlews/packfade) (MIT) by the same author."
+        "content": "**Experimental.** For each charge session: energy into the pack (the car's `DCChargingEnergyIn` counter) ÷ SOC gained = apparent capacity. A robust log-linear trend through those sessions (temperature-adjusted, Huber-weighted, day-clustered bootstrap) gives the index.\n\nRelies on the BMS SOC (LFP drift between full charges); not a capacity test; not in the health score. Under a year of data, seasonal temperature effects can still tilt the slope.\n\nMethod adapted from [Packfade](https://github.com/pgodlews/packfade) (MIT) by the same author."
       }
     },
     {
@@ -1259,7 +1259,7 @@
         "x": 12,
         "y": 47
       },
-      "description": "EXPERIMENTAL. Fitted apparent capacity at the latest used drive as % of the fitted capacity at the first used drive, at reference conditions (mean temperature), with the 95 % date-clustered bootstrap interval. It measures energy out per % SOC from drives, not a capacity test. Limits: it relies on the BMS state of charge, which on an LFP pack drifts between full charges; pack current and voltage are sampled every 30 s, so short peaks are missed; drives with less than 5 % SOC used are not used. It is an apparent capacity index, not a capacity test, and is not part of the health score. Method adapted from Packfade (https://github.com/pgodlews/packfade, MIT licence) by the same author.",
+      "description": "EXPERIMENTAL. Fitted apparent capacity at the latest used charge session as % of the fitted capacity at the first used session, at reference conditions (mean temperature), with the 95 % date-clustered bootstrap interval. It measures energy in per % SOC gained, not a capacity test. Limits: it relies on the BMS state of charge, which on an LFP pack drifts between full charges; the energy figure is the car's own DCChargingEnergyIn counter (battery side, counts on AC and DC charging); sessions gaining less than 15 % SOC are not used. It is an apparent capacity index, not a capacity test, and is not part of the health score. Method adapted from Packfade (https://github.com/pgodlews/packfade, MIT licence) by the same author.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1321,7 +1321,7 @@
         "x": 16,
         "y": 47
       },
-      "description": "EXPERIMENTAL. Fitted fade per year of calendar time (positive = apparent capacity falling) with its 95 % bootstrap interval. Over a few months of data the interval is wide; read it before the point value. Limits: it relies on the BMS state of charge, which on an LFP pack drifts between full charges; pack current and voltage are sampled every 30 s, so short peaks are missed; drives with less than 5 % SOC used are not used. It is an apparent capacity index, not a capacity test, and is not part of the health score. Method adapted from Packfade (https://github.com/pgodlews/packfade, MIT licence) by the same author.",
+      "description": "EXPERIMENTAL. Fitted fade per year of calendar time (positive = apparent capacity falling) with its 95 % bootstrap interval. Over a few months of data the interval is wide; read it before the point value. Limits: it relies on the BMS state of charge, which on an LFP pack drifts between full charges; the energy figure is the car's own DCChargingEnergyIn counter (battery side, counts on AC and DC charging); sessions gaining less than 15 % SOC are not used. It is an apparent capacity index, not a capacity test, and is not part of the health score. Method adapted from Packfade (https://github.com/pgodlews/packfade, MIT licence) by the same author.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1383,7 +1383,7 @@
         "x": 20,
         "y": 47
       },
-      "description": "EXPERIMENTAL. Drives used by the fit and drives rejected (charging inside the drive, less than 90 % power-sample coverage, under 5 % SOC used, no temperature). Below 15 drives on 8 days over 90 days the estimate reports insufficient data. 'Now' is on the V×I energy scale, which reads lower than the BMS energy figures. Method adapted from Packfade (https://github.com/pgodlews/packfade, MIT licence) by the same author.",
+      "description": "EXPERIMENTAL. Charge sessions used by the fit and sessions rejected (under 15 % SOC gained, apparent capacity outside 20–250 kWh, no temperature). Below 15 sessions on 8 days over 90 days the estimate reports insufficient data. 'Now' is on the DCChargingEnergyIn scale, which reads a few % above the BMS EnergyRemaining figures. Method adapted from Packfade (https://github.com/pgodlews/packfade, MIT licence) by the same author.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1425,7 +1425,7 @@
             "type": "postgres",
             "uid": "tesla_timescaledb"
           },
-          "rawSql": "SELECT concat(n_used, ' used / ', n_rejected, ' rejected') AS \"Drives\", concat(n_days, ' days, ', round(span_days::numeric), '-day span') AS \"Span\", capacity_now_kwh AS \"Now (kWh, V×I scale)\" FROM packfade_estimate WHERE vin = '$vin' AND variant = 'all' ORDER BY computed_at DESC LIMIT 1",
+          "rawSql": "SELECT concat(n_used, ' used / ', n_rejected, ' rejected') AS \"Sessions\", concat(n_days, ' days, ', round(span_days::numeric), '-day span') AS \"Span\", capacity_now_kwh AS \"Now (kWh, DCChargingEnergyIn)\" FROM packfade_estimate WHERE vin = '$vin' AND variant = 'all' ORDER BY computed_at DESC LIMIT 1",
           "format": "table"
         }
       ]
@@ -1433,7 +1433,7 @@
     {
       "id": null,
       "type": "timeseries",
-      "title": "Per-drive apparent capacity (normalised) with fitted trend — experimental",
+      "title": "Per-charge-session apparent capacity (normalised) with fitted trend — experimental",
       "datasource": {
         "type": "postgres",
         "uid": "tesla_timescaledb"
@@ -1444,7 +1444,7 @@
         "x": 0,
         "y": 52
       },
-      "description": "EXPERIMENTAL. Points: each used drive's apparent capacity (pack energy out ÷ share of SOC used), adjusted to the mean outside temperature. Line: fitted log-linear trend; shaded: pointwise 95 % date-clustered bootstrap band. Dashed: the BMS weekly full-charge energy for comparison only — it is on the BMS scale, which reads several % higher than the V×I integral, so compare slopes, not levels. Limits: it relies on the BMS state of charge, which on an LFP pack drifts between full charges; pack current and voltage are sampled every 30 s, so short peaks are missed; drives with less than 5 % SOC used are not used. It is an apparent capacity index, not a capacity test, and is not part of the health score. Method adapted from Packfade (https://github.com/pgodlews/packfade, MIT licence) by the same author.",
+      "description": "EXPERIMENTAL. Points: each used charge session's apparent capacity (DCChargingEnergyIn ÷ share of SOC gained), adjusted to the mean outside temperature. Line: fitted log-linear trend; shaded: pointwise 95 % date-clustered bootstrap band. Dashed: the BMS weekly full-charge energy for comparison only — it is on the BMS scale, which reads a few % lower than the charge counter, so compare slopes, not levels. Limits: it relies on the BMS state of charge, which on an LFP pack drifts between full charges; the energy figure is the car's own DCChargingEnergyIn counter (battery side, counts on AC and DC charging); sessions gaining less than 15 % SOC are not used. It is an apparent capacity index, not a capacity test, and is not part of the health score. Method adapted from Packfade (https://github.com/pgodlews/packfade, MIT licence) by the same author.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1466,7 +1466,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Drive (normalised)"
+              "options": "Session (normalised)"
             },
             "properties": [
               {
@@ -1601,7 +1601,7 @@
           },
           "refId": "A",
           "format": "time_series",
-          "rawSql": "SELECT seg_start AS time, normalised_capacity_kwh AS \"Drive (normalised)\" FROM packfade_points WHERE vin = '$vin' AND used ORDER BY seg_start"
+          "rawSql": "SELECT seg_start AS time, normalised_capacity_kwh AS \"Session (normalised)\" FROM packfade_points WHERE vin = '$vin' AND used ORDER BY seg_start"
         },
         {
           "datasource": {
@@ -1637,7 +1637,7 @@
         "x": 0,
         "y": 62
       },
-      "description": "EXPERIMENTAL. Latest estimate for each variant: 'all' uses every eligible drive; 'calibrated_start' only drives that began within 24 h of a charge to 99 % or more (the LFP SOC estimate is best right after a full charge). Fewer drives, so a wider interval. Method adapted from Packfade (https://github.com/pgodlews/packfade, MIT licence) by the same author.",
+      "description": "EXPERIMENTAL. Latest estimate for each variant: 'all' uses every eligible charge session; 'no_hvac' only sessions with cabin HVAC off (cabin heating or cooling while charging can take part of the measured energy). Fewer sessions, so a wider interval. Method adapted from Packfade (https://github.com/pgodlews/packfade, MIT licence) by the same author.",
       "fieldConfig": {
         "defaults": {
           "custom": {
@@ -1671,7 +1671,7 @@
             "uid": "tesla_timescaledb"
           },
           "format": "table",
-          "rawSql": "SELECT DISTINCT ON (variant) variant AS \"Variant\", status AS \"Status\", n_used AS \"Drives used\", n_days AS \"Days\", index_pct AS \"Index %\", index_lo_pct AS \"Index low\", index_hi_pct AS \"Index high\", fade_pct_per_year AS \"Fade %/yr\", fade_lo_pct_per_year AS \"Fade low\", fade_hi_pct_per_year AS \"Fade high\", temp_effect_pct_per_10c AS \"Temp effect %/10°C\", computed_at AS \"Computed\" FROM packfade_estimate WHERE vin = '$vin' ORDER BY variant, computed_at DESC"
+          "rawSql": "SELECT DISTINCT ON (variant) variant AS \"Variant\", status AS \"Status\", n_used AS \"Sessions used\", n_days AS \"Days\", index_pct AS \"Index %\", index_lo_pct AS \"Index low\", index_hi_pct AS \"Index high\", fade_pct_per_year AS \"Fade %/yr\", fade_lo_pct_per_year AS \"Fade low\", fade_hi_pct_per_year AS \"Fade high\", temp_effect_pct_per_10c AS \"Temp effect %/10°C\", computed_at AS \"Computed\" FROM packfade_estimate WHERE vin = '$vin' AND computed_at = (SELECT max(computed_at) FROM packfade_estimate WHERE vin = '$vin') ORDER BY variant, computed_at DESC"
         }
       ]
     }

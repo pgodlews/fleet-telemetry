@@ -23,7 +23,7 @@ import (
 	"github.com/teslamotors/fleet-telemetry/tools/notify/routeeff"
 )
 
-const routeEffMethod = "routeeff-v1: ln(Wh/km) = route + d*t + covariates; Huber-WLS (k=1.345, MAD); date-clustered bootstrap (packfade engine)"
+const routeEffMethod = "routeeff-v2: ln(Wh/km) = route + d*t + piecewise temp (heat_deg/cool_deg) + duration + fan; Huber-WLS (k=1.345, MAD); date-clustered bootstrap"
 
 // routeEffWatcher mirrors packfadeWatcher: recompute when the newest
 // estimate is older than packfadeMaxAge, checking hourly.

@@ -178,6 +178,30 @@ func TestEligibility(t *testing.T) {
 	}
 }
 
+func TestChargeSessionOptions(t *testing.T) {
+	opt := ChargeSessionOptions()
+	base := Observation{SOCDrop: 30, ApparentCapacityKWh: 51, HasTemp: true, TempC: 12}
+	if got := Eligibility(base, opt); got != "" {
+		t.Fatalf("clean charge session rejected: %q", got)
+	}
+	small := base
+	small.SOCDrop = 10
+	if got := Eligibility(small, opt); got != RejectSmallDrop {
+		t.Errorf("small gain: got %q want %q", got, RejectSmallDrop)
+	}
+	low := base
+	low.ApparentCapacityKWh = 15
+	if got := Eligibility(low, opt); got != RejectImplausible {
+		t.Errorf("implausible low cap: got %q want %q", got, RejectImplausible)
+	}
+	opt.ExcludeHVAC = true
+	hvac := base
+	hvac.HVACUsed = true
+	if got := Eligibility(hvac, opt); got != RejectHVAC {
+		t.Errorf("hvac active: got %q want %q", got, RejectHVAC)
+	}
+}
+
 func TestBaseWeight(t *testing.T) {
 	opt := DefaultOptions()
 	// the floor caps the weight at 1/EnvSD^2 = 400
