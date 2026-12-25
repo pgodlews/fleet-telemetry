@@ -1,7 +1,7 @@
 # Tesla Fleet Telemetry — operator runbook
 
 Production stack on Prod Server (`<SERVER_IP>`). Ingests real-time Model 3 telemetry
-via mTLS WebSocket into TimescaleDB + PostGIS. Grafana visualises 15 dashboards
+via mTLS WebSocket into TimescaleDB + PostGIS. Grafana visualises 17 dashboards
 covering every vehicle subsystem.
 
 A parallel **test environment** on <test-machine> runs the same stack with simulated VINs
@@ -135,6 +135,7 @@ it. (`014_predictive_health.sql` reads views created by `015`–`017`, so a plai
 | `057_packfade_capacity.sql` | EXPERIMENTAL: `packfade_segments` (legacy drive V×I) and the result tables of the Packfade-method fade estimate |
 | `058_route_efficiency.sql` | EXPERIMENTAL: `pack_energy_between`, `route_trip_observations` and the result tables of the frequent-route efficiency monitor |
 | `059_pm_audit_fixes.sql` | Audit fixes & descoping: `alert_base_code()` suffixed alerts + real ECUs; single-pass window `vehicle_state_1h`; 12V all-parked normalization & Sentry/HVAC exclusion; `LateralAcceleration` m/s² fix & looseness descope; heat-pump & regen-brake scoring descope; ambient-normalized drivetrain temps; `LifetimeEnergyUsed` fallback; FMVSS 305 HV isolation (500 Ω/V); `packfade_charge_segments` (`DCChargingEnergyIn / ΔSOC`) |
+| `060_consumption.sql` | Charge HVAC state, trip energy quality, optional prediction tables, results view and worker role |
 
 The authoritative order is `sql/migrations.txt`, not the file numbers.
 
@@ -273,8 +274,11 @@ matches `battery_full_charge_weekly` with zero bias, and also works on NMC/NCA p
 that rarely charge to 100 %.
 
 **Rules (`ChargeSessionOptions`):** `ΔSOC ≥ 15 pp`, plausible capacity `20–250 kWh`,
-outside temperature present, ≥ 15 sessions on ≥ 8 days over ≥ 90 days. Two variants
-are stored: `all` and `no_hvac` (excluding sessions where cabin HVAC ran).
+outside temperature present, ≥ 15 sessions on ≥ 8 days over ≥ 90 days. Three variants
+are stored. `all` is the primary fit. `no_hvac` requires a confirmed off state within
+ten minutes before or at the start and no on or invalid event during charging.
+`gain30` is a sensitivity check on sessions gaining at least 30 percentage points.
+Unknown HVAC state only excludes a session from `no_hvac`.
 
 **Fit.** `ln C = b0 − bt·t + γ·temperature` (`t` in years), WLS (`EnvSD = 0.015`,
 `SOCReadingSD = 0.35 pp`) + Huber IRLS (`k = 1.345`), 500-sample date-clustered
@@ -292,6 +296,62 @@ It sends no Telegram message. Output tables: `packfade_estimate` (one row per
 computation and variant), `packfade_points` and `packfade_curve` (latest
 computation). Dashboard 09 shows them in the "Experimental — Packfade method" row.
 
+### Optional trip energy prediction
+
+Leave the `consumption` Compose profile off to skip prediction. Migration 060
+adds empty result tables and a role with login disabled. The receiver, notifier,
+Packfade and route monitor require no elevation files or Python worker.
+
+**Baseline only** · From `deploy/`, run `make migrate` first. With the database
+running, add a unique random `CONSUMPTION_PASSWORD` to the untracked `.env`
+(e.g. generate with `openssl rand -hex 32`). Leave `CONSUMPTION_TERRAIN=0`.
+Run `make consumption-up` to give the dedicated role its password and start the
+worker. This uses Docker Compose v2+, Make and Python 3 on the operator host.
+The role has read access to telemetry across all vehicles in this database
+and writes only the prediction tables. No data leaves the stack.
+
+**Optional elevation** · Set `CONSUMPTION_TERRAIN=1` and
+`CONSUMPTION_DTM_DIR=/path/to/compact/dtm` in `.env`, then rerun
+`make consumption-up`. Mount a local directory of readable 10 km square
+`.nvpk` files from one [Névé England LiDAR](https://huggingface.co/datasets/pgodlews/neve-england-lidar-1m)
+bare-earth profile (compact or standard). The worker transforms longitude and
+latitude to EPSG:27700 and samples departure and destination heights. No
+automatic downloads. Missing, invalid and out-of-coverage cells fall back to
+the baseline. Use a single dataset revision and restart after replacing packs.
+Contains Environment Agency information © Environment Agency copyright
+and/or database right 2022, [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
+
+**Opt out** · To keep the baseline, reset `CONSUMPTION_TERRAIN=0`, remove
+`CONSUMPTION_DTM_DIR` and run `make consumption-up`. To stop all new predictions
+run `make consumption-down`. This stops the worker and disables its database
+login. Existing forecasts stay available for audit. Historical trip replay is
+recomputed on restart using the current settings. Use
+`docker compose --profile consumption logs --tail 30 consumption` to check progress.
+
+**Dashboard 16** · The first run backfills completed journeys. A separate
+Huber fit for each vehicle uses kilometres, heating and cooling relative to
+17 °C, parking duration and optionally signed elevation change per km.
+Every month is scored using only prior months, with at least 30 trips over
+eight dates. The baseline trains on all qualifying trips. The terrain fit
+needs sufficient variation and coverage. The BMS target uses the same label
+quality checks as route efficiency. Journeys under 1 km or without outside
+temperature within ten minutes of departure do not train either model.
+
+- **Trip replay** uses recorded distance and endpoints. Compare the same
+  scored trips when assessing the value of elevation.
+- **Navigation** uses an immutable snapshot 90 seconds after GPS trip start,
+  including `MilesToArrival`, `Soc`, `EnergyRemaining` and `OutsideTemp`.
+  `Location` and `DestinationLocation` enable height lookup. The comparison
+  uses `ExpectedEnergyPercentAtTripArrival` when fresh. Subscribe to these
+  fields for early forecasts. The worker polls every 20 seconds. Navigation
+  inputs more than 90 seconds late are labelled replay. A route without a
+  destination match within 500 m is excluded from accuracy metrics.
+- **Live** predictions must precede observed arrival to count. Replays can
+  include late telemetry. Forecast rows are never overwritten, even if a trip
+  is later corrected. Completed trips refresh after 12 minutes of GPS silence.
+  Short histories and trips outside the training range are uncertain. Use the
+  car's navigation for charge planning.
+
 ### Experimental: route efficiency (frequent routes)
 
 The repeated-route idea comes from Packfade's approach (https://github.com/pgodlews/packfade,
@@ -299,9 +359,8 @@ MIT licence, by the same author); the code is in `tools/notify/routeeff` and reu
 `packfade` package's Huber-WLS and day-clustered bootstrap. Experimental; not part of the
 predictive health score.
 
-**Purpose.** On the same route at matched conditions, energy per km should be stable, so a
-sustained drift points at the vehicle: tyres and pressures, alignment, a dragging brake, added
-load. Pack capacity is the Packfade estimate's job.
+**Purpose.** Compare energy per kilometre on repeated routes. Check sampling quality and
+seasonal effects before attributing drift to the vehicle. Pack capacity is the Packfade estimate's job.
 
 **Routes are found in the data** each run (nothing configured):
 
@@ -320,6 +379,13 @@ inside saved places, otherwise "Route A", "Route B", ... by trip count.
 
 **Energy.** `route_trip_observations` uses the BMS count: Soc drop × (EnergyRemaining / Soc at
 the start), taken at or before the start and at or before the end + 60 s.
+Migration 060 adds `trip_energy_quality`. The monitor keeps trips for identifying
+routes but excludes unreliable labels. Rejections include missing BMS readings,
+SOC or energy older than five minutes at departure, SOC older than two minutes
+at arrival, and more than 0.05 kWh of positive charging counter increments.
+The larger AC or DC increment avoids double counting. Examine `reject_reason`
+in `route_efficiency_points` before interpreting drift. Rebuild the notifier
+after migration to apply the filters and add the third Packfade variant.
 
 **Covariates (`routeeff-v2`).** Short-trip energy follows a sharp U-curve around ~17 °C
 (heating below 17 °C, A/C cooling above 17 °C; linear `temp` cancelled out on production data

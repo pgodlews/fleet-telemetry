@@ -25,7 +25,7 @@ const (
 	packfadeCheckInterval = time.Hour
 	packfadeMaxAge        = 23 * time.Hour // recompute when the newest estimate is older than this
 	packfadeTimeout       = 5 * time.Minute
-	packfadeMethod        = "packfade-v2: charge-session DCChargingEnergyIn / dSOC; ln C = b0 - bt*t + temp; Huber-WLS (k=1.345, MAD); date-clustered bootstrap"
+	packfadeMethod        = "packfade-v2.1: charge-session DCChargingEnergyIn / dSOC; ln C = b0 - bt*t + temp; Huber-WLS (k=1.345, MAD); date-clustered bootstrap"
 )
 
 // packfadeWatcher recomputes the estimate when the stored one is older than
@@ -96,6 +96,7 @@ func fetchPackfadeSegments(ctx context.Context, pool *pgxpool.Pool, vin string) 
 		o.MeanSOC = orNaN(msoc)
 		o.MeanPowerKW = orNaN(mpow)
 		o.HoursSinceFull = orNaN(hfull)
+		o.HVACUnknown = hvac == nil
 		o.HVACUsed = hvac != nil && *hvac
 		o.BMSCapacityKWh = math.NaN()
 		if bms != nil && o.SOCDrop > 0 {
@@ -106,8 +107,7 @@ func fetchPackfadeSegments(ctx context.Context, pool *pgxpool.Pool, vin string) 
 	return out, rows.Err()
 }
 
-// runPackfade computes both variants ('all' charge sessions and 'no_hvac'
-// sessions without cabin HVAC load) and, unless dryRun, stores them.
+// Keep the primary fit, known HVAC-off subset and larger SOC-gain sensitivity check separate.
 func runPackfade(ctx context.Context, pool *pgxpool.Pool, vin string, dryRun bool) (string, error) {
 	obs, err := fetchPackfadeSegments(ctx, pool, vin)
 	if err != nil {
@@ -118,11 +118,14 @@ func runPackfade(ctx context.Context, pool *pgxpool.Pool, vin string, dryRun boo
 	cleanOpt := opt
 	cleanOpt.ExcludeHVAC = true
 	clean := packfade.Estimate(obs, cleanOpt)
-	summary := packfadeSummary("all", all) + "\n" + packfadeSummary("no_hvac", clean)
+	largeOpt := opt
+	largeOpt.MinSOCDrop = 30
+	large := packfade.Estimate(obs, largeOpt)
+	summary := packfadeSummary("all", all) + "\n" + packfadeSummary("no_hvac", clean) + "\n" + packfadeSummary("gain30", large)
 	if dryRun {
 		return summary, nil
 	}
-	if err := storePackfade(ctx, pool, vin, time.Now().UTC(), opt, all, clean); err != nil {
+	if err := storePackfade(ctx, pool, vin, time.Now().UTC(), opt, all, clean, large); err != nil {
 		return "", fmt.Errorf("store: %w", err)
 	}
 	return summary, nil
@@ -137,7 +140,7 @@ func packfadeSummary(variant string, r packfade.Result) string {
 		r.NowKWh, r.NUsed, r.NRejectd, r.NDays, r.Message)
 }
 
-func storePackfade(ctx context.Context, pool *pgxpool.Pool, vin string, at time.Time, opt packfade.Options, all, noHVAC packfade.Result) error {
+func storePackfade(ctx context.Context, pool *pgxpool.Pool, vin string, at time.Time, opt packfade.Options, all, noHVAC, large packfade.Result) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -153,7 +156,7 @@ func storePackfade(ctx context.Context, pool *pgxpool.Pool, vin string, at time.
 	for _, v := range []struct {
 		name string
 		r    packfade.Result
-	}{{"all", all}, {"no_hvac", noHVAC}} {
+	}{{"all", all}, {"no_hvac", noHVAC}, {"gain30", large}} {
 		r := v.r
 		_, err := tx.Exec(ctx, `
 			INSERT INTO packfade_estimate (vin, computed_at, variant, status, message, n_segments, n_used, n_rejected,

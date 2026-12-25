@@ -41,3 +41,7 @@ attachments/
 *.bak-*
 deploy/.tls-chain-baseline
 deploy/tesla-weekly-report.sh
+
+# Local predictor state
+__pycache__/
+*.nvpk

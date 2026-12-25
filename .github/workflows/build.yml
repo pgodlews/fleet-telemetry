@@ -116,6 +116,12 @@ jobs:
     - name: go test
       run: go test ./datastore/postgres/... ./telemetry/... ./tools/...
 
+    - name: Consumption model (without terrain dependencies)
+      run: |
+        python3 -m venv "$RUNNER_TEMP/consumption"
+        "$RUNNER_TEMP/consumption/bin/pip" install numpy==2.2.6 "psycopg[binary]==3.2.13"
+        "$RUNNER_TEMP/consumption/bin/python" -m unittest discover -s tools/consumption
+
     - name: Dashboard JSON
       run: for f in deploy/grafana/dashboards/*.json; do jq empty "$f" || exit 1; done
 

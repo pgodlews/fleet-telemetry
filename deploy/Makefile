@@ -114,3 +114,13 @@ reset: ## Print the commands that wipe the database (does not run them)
 	echo "  docker compose --profile live --profile notify down"; \
 	echo "  sudo rm -rf -- '$$dir'"; \
 	echo "  docker compose --profile live --profile notify up -d   # re-initialises an empty database"
+
+.PHONY: consumption-up consumption-down
+consumption-up: ## Set the worker password, build and start only this optional service
+	@docker compose --profile consumption config --format json | python3 -c 'import json,sys; p=json.load(sys.stdin)["services"]["consumption"]["environment"]["PGPASSWORD"]; sys.exit("Set CONSUMPTION_PASSWORD in deploy/.env first") if not p else print(p)' | \
+	  docker compose exec -T timescaledb bash -ec 'IFS= read -r pw; test -n "$$pw"; export CONSUMPTION_PASSWORD="$$pw"; psql -v ON_ERROR_STOP=1 -X -U postgres -d tesla -f /sql/consumption_login.psql'
+	docker compose --profile consumption up -d --no-deps --build consumption
+
+consumption-down: ## Stop only the optional prediction service and disable its database login
+	docker compose --profile consumption rm --stop --force consumption
+	$(PSQL_LOCAL) -v ON_ERROR_STOP=1 -c 'ALTER ROLE consumption_worker NOLOGIN'
