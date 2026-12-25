@@ -159,5 +159,32 @@ services:
       timeout: 5s
       retries: 3
 
+  # Optional. No terrain packages or files needed by the default stack.
+  consumption:
+    profiles: ["consumption"]
+    build:
+      context: ../tools/consumption
+      args:
+        TERRAIN: ${CONSUMPTION_TERRAIN:-0}
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      PGHOST: timescaledb
+      PGUSER: consumption_worker
+      PGDATABASE: tesla
+      PGPASSWORD: ${CONSUMPTION_PASSWORD:-}
+      TERRAIN: ${CONSUMPTION_TERRAIN:-0}
+    volumes:
+      - ${CONSUMPTION_DTM_DIR:-../tools/consumption/empty}:/dtm:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import time,os,sys; sys.exit(time.time()-os.stat('/tmp/heartbeat').st_mtime>240)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 180s
+
 volumes:
   grafana_data:

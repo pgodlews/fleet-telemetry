@@ -50,6 +50,7 @@ type LatLon struct{ Lat, Lon float64 }
 
 // Trip is one drive from route_trip_observations. Missing numbers are NaN.
 type Trip struct {
+	QualityReason  string // nonempty if the energy label is unreliable
 	ID             int64
 	Started, Ended time.Time
 	DistanceKm     float64
@@ -545,6 +546,9 @@ func Run(trips []Trip, opt Options) Result {
 	}
 	usable := func(i int) string {
 		t := trips[i]
+		if t.QualityReason != "" {
+			return t.QualityReason
+		}
 		if !(t.WhPerKm > 0) || math.IsInf(t.WhPerKm, 0) {
 			return ReasonNoEnergy
 		}
@@ -860,7 +864,7 @@ func Describe(e Estimate) string {
 	case e.DriftLo <= 0 && e.DriftHi >= 0:
 		msg = "Not distinguishable from no drift: the 95 % interval (" + iv + ") includes zero."
 	case e.DriftLo > 0:
-		msg = "Energy per km is rising (" + iv + "). Usual causes: tyre pressure, alignment, weather/tyres, load."
+		msg = "Energy per km is rising (" + iv + "). Check conditions and sampling before inferring a vehicle change."
 	default:
 		msg = "Energy per km is falling (" + iv + ")."
 	}

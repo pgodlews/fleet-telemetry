@@ -79,3 +79,4 @@
 057_packfade_capacity.sql
 058_route_efficiency.sql
 059_pm_audit_fixes.sql
+060_consumption.sql

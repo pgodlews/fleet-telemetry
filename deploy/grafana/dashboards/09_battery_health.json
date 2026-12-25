@@ -1637,7 +1637,7 @@
         "x": 0,
         "y": 62
       },
-      "description": "EXPERIMENTAL. Latest estimate for each variant: 'all' uses every eligible charge session; 'no_hvac' only sessions with cabin HVAC off (cabin heating or cooling while charging can take part of the measured energy). Fewer sessions, so a wider interval. Method adapted from Packfade (https://github.com/pgodlews/packfade, MIT licence) by the same author.",
+      "description": "Experimental capacity trends. The primary fit uses every eligible charge. The no_hvac subset requires evidence of HVAC off at the start and throughout charging. The gain30 sensitivity check requires at least 30 percentage points of SOC gain. Read the intervals before interpreting short histories.",
       "fieldConfig": {
         "defaults": {
           "custom": {
@@ -1671,7 +1671,7 @@
             "uid": "tesla_timescaledb"
           },
           "format": "table",
-          "rawSql": "SELECT DISTINCT ON (variant) variant AS \"Variant\", status AS \"Status\", n_used AS \"Sessions used\", n_days AS \"Days\", index_pct AS \"Index %\", index_lo_pct AS \"Index low\", index_hi_pct AS \"Index high\", fade_pct_per_year AS \"Fade %/yr\", fade_lo_pct_per_year AS \"Fade low\", fade_hi_pct_per_year AS \"Fade high\", temp_effect_pct_per_10c AS \"Temp effect %/10°C\", computed_at AS \"Computed\" FROM packfade_estimate WHERE vin = '$vin' AND computed_at = (SELECT max(computed_at) FROM packfade_estimate WHERE vin = '$vin') ORDER BY variant, computed_at DESC"
+          "rawSql": "SELECT DISTINCT ON (variant) CASE variant WHEN 'all' THEN 'All eligible' WHEN 'gain30' THEN 'SOC gain ≥30 pp' WHEN 'no_hvac' THEN 'HVAC confirmed off' ELSE variant END AS \"Variant\", status AS \"Status\", n_used AS \"Sessions used\", n_days AS \"Days\", index_pct AS \"Index %\", index_lo_pct AS \"Index low\", index_hi_pct AS \"Index high\", fade_pct_per_year AS \"Fade %/yr\", fade_lo_pct_per_year AS \"Fade low\", fade_hi_pct_per_year AS \"Fade high\", temp_effect_pct_per_10c AS \"Temp effect %/10°C\", computed_at AS \"Computed\" FROM packfade_estimate WHERE vin = '$vin' AND computed_at = (SELECT max(computed_at) FROM packfade_estimate WHERE vin = '$vin') ORDER BY variant, computed_at DESC"
         }
       ]
     }

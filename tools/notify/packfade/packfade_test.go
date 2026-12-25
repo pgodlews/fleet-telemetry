@@ -194,7 +194,15 @@ func TestChargeSessionOptions(t *testing.T) {
 	if got := Eligibility(low, opt); got != RejectImplausible {
 		t.Errorf("implausible low cap: got %q want %q", got, RejectImplausible)
 	}
+	unknown := base
+	unknown.HVACUnknown = true
+	if got := Eligibility(unknown, opt); got != "" {
+		t.Errorf("unknown HVAC in primary fit: %q", got)
+	}
 	opt.ExcludeHVAC = true
+	if got := Eligibility(unknown, opt); got != RejectUnknownHVAC {
+		t.Errorf("unknown HVAC: %q", got)
+	}
 	hvac := base
 	hvac.HVACUsed = true
 	if got := Eligibility(hvac, opt); got != RejectHVAC {

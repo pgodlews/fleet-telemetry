@@ -254,3 +254,18 @@ func TestHaversineAndLetters(t *testing.T) {
 		t.Errorf("letters %s %s %s", letters(0), letters(25), letters(26))
 	}
 }
+
+func TestQualityGatePreservesRouteButExcludesEnergy(t *testing.T) {
+	trips, _ := synthetic(42, 0, 0, standard()[:1])
+	trips[0].QualityReason = "stale_start_soc"
+	trips[1].QualityReason = "charging_overlap"
+	res := Run(trips, DefaultOptions())
+	for _, p := range res.Points[:2] {
+		if p.Used || p.RouteID == "" || p.Reason != trips[p.Trip].QualityReason {
+			t.Fatalf("unexpected point %+v", p)
+		}
+	}
+	if res.Pooled.NUsed != len(trips)-2 {
+		t.Fatalf("used %d", res.Pooled.NUsed)
+	}
+}

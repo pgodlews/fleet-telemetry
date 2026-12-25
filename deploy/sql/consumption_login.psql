@@ -1,0 +1,3 @@
+-- Invoked only by make consumption-up after migration 060.
+\getenv worker_password CONSUMPTION_PASSWORD
+ALTER ROLE consumption_worker LOGIN PASSWORD :'worker_password';

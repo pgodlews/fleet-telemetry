@@ -23,7 +23,7 @@ import (
 	"github.com/teslamotors/fleet-telemetry/tools/notify/routeeff"
 )
 
-const routeEffMethod = "routeeff-v2: ln(Wh/km) = route + d*t + piecewise temp (heat_deg/cool_deg) + duration + fan; Huber-WLS (k=1.345, MAD); date-clustered bootstrap"
+const routeEffMethod = "routeeff-v2.1: quality-filtered ln(Wh/km) = route + d*t + piecewise temp (heat_deg/cool_deg) + duration + fan; Huber-WLS (k=1.345, MAD); date-clustered bootstrap"
 
 // routeEffWatcher mirrors packfadeWatcher: recompute when the newest
 // estimate is older than packfadeMaxAge, checking hourly.
@@ -73,11 +73,13 @@ func routeEffDue(ctx context.Context, pool *pgxpool.Pool, vin string) (bool, err
 
 func fetchRouteTrips(ctx context.Context, pool *pgxpool.Pool, vin string) ([]routeeff.Trip, error) {
 	rows, err := pool.Query(ctx, `
-		SELECT trip_id, started, ended, distance_km::float8, start_lat, start_lon, end_lat, end_lon,
+		SELECT trip_id, r.started, r.ended, distance_km::float8, r.start_lat, r.start_lon, r.end_lat, r.end_lon,
 		       wh_per_km::float8, outside_temp_c::float8, cabin_minus_outside_start_c::float8,
 		       mean_fan_level::float8, hvac_on_at_start, defrost_used, tyre_pressure_bar::float8,
-		       hours_since_prev_drive::float8, mean_speed_kmh::float8, duration_min::float8
-		FROM route_trip_observations WHERE vin = $1 ORDER BY started`, vin)
+		       hours_since_prev_drive::float8, mean_speed_kmh::float8, duration_min::float8,
+		       coalesce(q.reject_reason, '')
+		FROM route_trip_observations r JOIN trip_energy_quality q USING (vin, started)
+		WHERE r.vin = $1 ORDER BY r.started`, vin)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +91,7 @@ func fetchRouteTrips(ctx context.Context, pool *pgxpool.Pool, vin string) ([]rou
 		var dist, sla, slo, ela, elo, wh, temp, cab, fan, tyre, prev, speed, dur *float64
 		var hvac, defrost *bool
 		if err := rows.Scan(&t.ID, &t.Started, &t.Ended, &dist, &sla, &slo, &ela, &elo, &wh, &temp, &cab,
-			&fan, &hvac, &defrost, &tyre, &prev, &speed, &dur); err != nil {
+			&fan, &hvac, &defrost, &tyre, &prev, &speed, &dur, &t.QualityReason); err != nil {
 			return nil, err
 		}
 		t.DistanceKm = orNaN(dist)

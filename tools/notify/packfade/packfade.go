@@ -57,6 +57,7 @@ type Observation struct {
 	SOCRisePP           float64 // largest SOC rise above the running minimum (drives only)
 	ChargeCounterKWh    float64 // AC/DC charging counters' increase inside the segment (drives only)
 	BMSCapacityKWh      float64 // BMS EnergyRemaining delta / SOCDrop, comparison only; NaN if unknown
+	HVACUnknown         bool    // missing or invalid charging-state evidence
 	HVACUsed            bool    // true if HVAC was active during the charge session
 }
 
@@ -140,6 +141,7 @@ const (
 	RejectCharging     = "charging_in_segment"
 	RejectNoTemp       = "no_temperature"
 	RejectNotCalibrate = "not_calibrated_start"
+	RejectUnknownHVAC  = "unknown_hvac_state"
 	RejectHVAC         = "hvac_active_during_charge"
 	RejectImplausible  = "implausible_capacity"
 )
@@ -167,6 +169,8 @@ func Eligibility(o Observation, opt Options) string {
 		return RejectImplausible
 	case needsTemp(opt) && !o.HasTemp:
 		return RejectNoTemp
+	case opt.ExcludeHVAC && o.HVACUnknown:
+		return RejectUnknownHVAC
 	case opt.ExcludeHVAC && o.HVACUsed:
 		return RejectHVAC
 	case opt.OnlyCalibrated && !(o.HoursSinceFull <= opt.CalibratedHours):
@@ -265,7 +269,7 @@ func Estimate(obs []Observation, opt Options) Result {
 		res.NDays = len(days)
 	}
 	if res.NUsed < opt.MinUsed || res.NDays < opt.MinDays || res.SpanDays < opt.MinSpanDays {
-		res.Message = "Insufficient data: needs at least " + itoa(opt.MinUsed) + " usable drives on " +
+		res.Message = "Insufficient data: needs at least " + itoa(opt.MinUsed) + " usable observations on " +
 			itoa(opt.MinDays) + " different days over " + itoa(int(opt.MinSpanDays)) + " days (have " +
 			itoa(res.NUsed) + " drives, " + itoa(res.NDays) + " days, " + itoa(int(res.SpanDays)) + " days)."
 		return res
